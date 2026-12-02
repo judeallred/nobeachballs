@@ -51,7 +51,7 @@ public final class ProcessSampler {
             let got = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &bsd, Int32(MemoryLayout<proc_bsdinfo>.size))
             guard got == Int32(MemoryLayout<proc_bsdinfo>.size) else { continue }
 
-            let key = ProcessKey(pid: pid, startTime: UInt64(bsd.pbi_start_tvsec) * 1_000_000 + UInt64(bsd.pbi_start_tvusec))
+            let key = ProcessKey(pid: pid, startTime: UInt64(bsd.pbi_start_tvsec) &* 1_000_000 &+ UInt64(bsd.pbi_start_tvusec))
             seen.insert(key)
 
             var usage = rusage_info_v4()
@@ -64,12 +64,16 @@ public final class ProcessSampler {
             var memory: UInt64 = 0
             if usageOK {
                 // ri_*_time is in mach ticks on Apple Silicon despite being documented as nanoseconds.
-                let cpuNanos = (usage.ri_user_time + usage.ri_system_time) * UInt64(timebase.numer) / UInt64(timebase.denom)
-                let diskBytes = usage.ri_diskio_bytesread + usage.ri_diskio_byteswritten
+                // A single implausible counter from any process used to trap with arithmetic overflow and
+                // crash the app, so arithmetic on kernel-supplied values must wrap or saturate, never trap.
+                let ticks = usage.ri_user_time &+ usage.ri_system_time
+                let cpuNanos = Self.scale(ticks, by: timebase)
+                let diskBytes = usage.ri_diskio_bytesread &+ usage.ri_diskio_byteswritten
                 memory = usage.ri_phys_footprint
                 if elapsed > 0, let prev = previous[key] {
-                    cpu = Double(cpuNanos &- prev.cpuNanos) / elapsed * 100
-                    disk = Double(diskBytes &- prev.diskBytes) / (elapsed / 1e9)
+                    // A counter that went backwards is bogus; report no activity rather than a huge spike.
+                    cpu = cpuNanos >= prev.cpuNanos ? Double(cpuNanos - prev.cpuNanos) / elapsed * 100 : 0
+                    disk = diskBytes >= prev.diskBytes ? Double(diskBytes - prev.diskBytes) / (elapsed / 1e9) : 0
                     if cpu < 0 || cpu.isNaN { cpu = 0 }
                     if disk < 0 || disk.isNaN { disk = 0 }
                 }
@@ -105,6 +109,14 @@ public final class ProcessSampler {
         previousTime = now
         identities = identities.filter { seen.contains($0.key) }
         return result
+    }
+
+    /// Converts mach ticks to nanoseconds, saturating instead of trapping on overflow.
+    static func scale(_ ticks: UInt64, by timebase: mach_timebase_info_data_t) -> UInt64 {
+        let numer = UInt64(timebase.numer), denom = UInt64(max(timebase.denom, 1))
+        let product = ticks.multipliedFullWidth(by: numer)
+        guard product.high < denom else { return .max }
+        return denom.dividingFullWidth(product).quotient
     }
 
     private func resolveIdentity(pid: pid_t, bsd: inout proc_bsdinfo) -> Identity {
