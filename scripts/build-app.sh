@@ -2,6 +2,7 @@
 # Builds "build/No Beachballs.app" (release).
 #
 #   UNIVERSAL=1           build for Apple silicon and Intel (default: this Mac's architecture)
+#   VERSION=x.y.z         stamp this version into the app (default: the one in Resources/Info.plist)
 #   CODESIGN_IDENTITY=…   sign with this identity and the hardened runtime, ready to notarize
 #                         (default: ad-hoc signature, fine for local use)
 set -euo pipefail
@@ -19,6 +20,9 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$BIN" "$APP/Contents/MacOS/nobeachballs"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion ${GITHUB_RUN_NUMBER:-1}" "$APP/Contents/Info.plist"
+if [ -n "${VERSION:-}" ]; then
+  /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $VERSION" "$APP/Contents/Info.plist"
+fi
 
 ICONSET="build/AppIcon.iconset"
 rm -rf "$ICONSET"

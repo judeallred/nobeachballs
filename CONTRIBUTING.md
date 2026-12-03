@@ -22,12 +22,10 @@ make run      # build and open "build/No Beachballs.app"
 
 ## Releasing
 
-Bump `CFBundleShortVersionString` in `Resources/Info.plist`, commit, then push a matching tag:
+Releases are automatic: every push to `main` that passes CI publishes a GitHub release with a
+universal `No Beachballs.app`, versioned as the previous release with the patch number bumped.
+To start a new minor or major series, raise `CFBundleShortVersionString` in
+`Resources/Info.plist` (say to `0.2.0`); the next release uses it, and patches count up from there.
 
-```sh
-git tag v0.2.0 && git push origin v0.2.0
-```
-
-The Release workflow builds a universal `No Beachballs.app` and publishes it as a GitHub release.
-It signs and notarizes the app once the Developer ID secrets listed in
+The Release workflow signs and notarizes the app once the Developer ID secrets listed in
 `.github/workflows/release.yml` are set; until then the build is ad-hoc signed.

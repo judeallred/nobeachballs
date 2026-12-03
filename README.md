@@ -16,7 +16,7 @@ It also auto-throttles runaway jobs *before* the UI starts beachballing, which m
 Download `nobeachballs-<version>.zip` from the [latest release](https://github.com/judeallred/nobeachballs/releases/latest),
 unzip it, move **No Beachballs** to Applications and open it. It runs on macOS 14 or later, Apple silicon or Intel.
 
-Until releases are signed with a Developer ID, macOS blocks the first launch. To allow it, open
+Releases aren't signed with a Developer ID, so macOS blocks the first launch of each download. To allow it, open
 **System Settings → Privacy & Security** and click **Open Anyway**, or run
 `xattr -dr com.apple.quarantine "/Applications/No Beachballs.app"`.
 

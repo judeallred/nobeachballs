@@ -1,6 +1,11 @@
 name: Release
 
-# Pushing a tag like v0.2.0 publishes a GitHub release with a universal "No Beachballs.app".
+# Every push to main that passes CI publishes a GitHub release with a universal "No Beachballs.app".
+#
+# The version is the newest release's version with the patch number bumped. The version in
+# Resources/Info.plist is a floor: raise it (say to 0.2.0) to start a new minor or major series.
+# Nothing is committed back; the version is stamped into the app at build time and recorded
+# by the release's tag.
 #
 # Signing is optional. Without these secrets the app is ad-hoc signed and macOS asks users to
 # approve it on first launch. With them it's signed with a Developer ID and notarized, which
@@ -10,39 +15,70 @@ name: Release
 #   APPLE_ID, APPLE_TEAM_ID            the Apple account and team that notarize
 #   APPLE_APP_PASSWORD                 an app-specific password for that Apple account
 on:
-  push:
-    tags: ["v*"]
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+# Serialize releases so each one computes its version from the previous one.
+concurrency:
+  group: release
+  cancel-in-progress: false
+
 jobs:
   release:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: macos-26
     timeout-minutes: 45
     permissions:
       contents: write
     env:
       SIGNED: ${{ secrets.DEVELOPER_ID_CERTIFICATE != '' }}
-      TAG: ${{ github.ref_name }}
+      SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
+      GH_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ env.SHA }}
           persist-credentials: false
 
-      - name: Check the tag matches the version
+      - name: Choose the version
         run: |
-          version=$(scripts/version.sh)
-          if [ "$TAG" != "v$version" ]; then
-            echo "::error::tag $TAG doesn't match version $version in Resources/Info.plist"
-            exit 1
+          tags=$(gh api "repos/$GITHUB_REPOSITORY/tags" --paginate \
+            -q '.[] | select(.name | test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")) | "\(.name) \(.commit.sha)"')
+          released=$(awk -v sha="$SHA" '$2 == sha { print $1 }' <<<"$tags" | head -1)
+          if [ -n "$released" ]; then
+            echo "$SHA is already released as $released"
+            echo "SKIP=true" >> "$GITHUB_ENV"
+            exit 0
           fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - run: swift test
+          floor=$(scripts/version.sh)
+          latest=$(awk '{ sub(/^v/, "", $1); print $1 }' <<<"$tags" | sort -V | tail -1)
+          if [ -z "$latest" ]; then
+            version=$floor
+          else
+            IFS=. read -r major minor patch <<<"$latest"
+            version="$major.$minor.$((patch + 1))"
+            # Info.plist wins when it's been raised past the bumped version.
+            if [ "$(printf '%s\n%s\n' "$version" "$floor" | sort -V | tail -1)" = "$floor" ]; then
+              version=$floor
+            fi
+          fi
+          echo "Releasing $SHA as v$version (latest release: ${latest:-none}, Info.plist: $floor)"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "TAG=v$version" >> "$GITHUB_ENV"
 
       - name: Import the Developer ID certificate
-        if: env.SIGNED == 'true'
+        if: env.SKIP != 'true' && env.SIGNED == 'true'
         env:
           CERTIFICATE: ${{ secrets.DEVELOPER_ID_CERTIFICATE }}
           CERTIFICATE_PASSWORD: ${{ secrets.DEVELOPER_ID_CERTIFICATE_PASSWORD }}
@@ -66,10 +102,12 @@ jobs:
           fi
           echo "CODESIGN_IDENTITY=$identity" >> "$GITHUB_ENV"
 
-      - run: UNIVERSAL=1 scripts/build-app.sh
+      - name: Build
+        if: env.SKIP != 'true'
+        run: UNIVERSAL=1 scripts/build-app.sh
 
       - name: Notarize
-        if: env.SIGNED == 'true'
+        if: env.SKIP != 'true' && env.SIGNED == 'true'
         env:
           APPLE_ID: ${{ secrets.APPLE_ID }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
@@ -82,12 +120,20 @@ jobs:
           xcrun stapler staple "build/No Beachballs.app"
 
       - name: Package
+        if: env.SKIP != 'true'
         run: |
+          stamped=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" \
+            "build/No Beachballs.app/Contents/Info.plist")
+          if [ "$stamped" != "$VERSION" ]; then
+            echo "::error::built app says $stamped, expected $VERSION"
+            exit 1
+          fi
           mkdir dist
           ditto -c -k --keepParent "build/No Beachballs.app" "dist/nobeachballs-$VERSION.zip"
           (cd dist && shasum -a 256 -- * > SHA256SUMS)
 
       - name: Write the release notes
+        if: env.SKIP != 'true'
         run: |
           cat > notes.md <<'NOTES'
           macOS 14 or later, Apple silicon or Intel.
@@ -99,15 +145,14 @@ jobs:
           if [ "$SIGNED" != true ]; then
             cat >> notes.md <<'NOTES'
 
-          This build isn't signed with a Developer ID yet, so macOS blocks the first launch: open
-          **System Settings → Privacy & Security** and click **Open Anyway**, or run
+          This build isn't signed with a Developer ID, so macOS blocks the first launch of each
+          download: open **System Settings → Privacy & Security** and click **Open Anyway**, or run
           `xattr -dr com.apple.quarantine "/Applications/No Beachballs.app"`.
           NOTES
           fi
 
       - name: Publish
-        env:
-          GH_TOKEN: ${{ github.token }}
+        if: env.SKIP != 'true'
         run: |
-          gh release create "$TAG" dist/* --title "No Beachballs $VERSION" --notes-file notes.md \
-            --prerelease --verify-tag
+          gh release create "$TAG" dist/* --target "$SHA" --title "No Beachballs $VERSION" \
+            --notes-file notes.md --generate-notes --latest
