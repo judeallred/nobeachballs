@@ -176,12 +176,12 @@ final class Monitor: ObservableObject {
 
     private nonisolated func perform(_ action: ThrottleAction) -> String {
         switch action {
-        case .deprioritize(let key, let name):
-            ProcessControl.setBackground(key, true)
-            return "Deprioritized \(name) (\(key.pid))"
-        case .restorePriority(let key, let name):
-            ProcessControl.setBackground(key, false)
-            return "Restored priority of \(name) (\(key.pid))"
+        case .deprioritize(let keys, let name):
+            let n = keys.filter { ProcessControl.setBackground($0, true) }.count
+            return "Moved \(name) to efficiency cores — \(n) process(es)"
+        case .restorePriority(let keys, let name):
+            let n = keys.filter { ProcessControl.setBackground($0, false) }.count
+            return "Restored priority of \(name) — \(n) process(es)"
         case .pause(let job):
             let n = ProcessControl.send(SIGSTOP, to: job.members)
             return "Paused \(job.name) — \(n) process(es); \(job.reason)"

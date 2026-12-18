@@ -128,7 +128,72 @@ final class ThrottleTests: XCTestCase {
         let gs = groups([hog], rules: rules)
         let engine = ThrottleEngine()
         let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
-        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules), [.deprioritize(hog.key, name: "cargo")])
+        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules), [.deprioritize([hog.key], name: "cargo")])
+    }
+
+    func testDeprioritizingMovesTheWholeJobIncludingIdleParents() {
+        let rules = ProtectionRules(ownPID: 1, uid: uid, protectedNames: ["ollama"])
+        let make = proc("make", ppid: 1)
+        let workers = (0..<4).map { _ in proc("clang", ppid: make.pid, cpu: 20) }
+        let ollama = proc("ollama", ppid: make.pid, cpu: 20)
+        let idleJob = proc("sleep", ppid: 1, cpu: 1)
+        let gs = groups([make, ollama, idleJob] + workers, rules: rules)
+        let engine = ThrottleEngine()
+        let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
+
+        let actions = engine.step(report: strained, groups: gs, rules: rules)
+        XCTAssertEqual(actions, [.deprioritize(([make] + workers).map(\.key), name: "make")])
+    }
+
+    func testInheritedBackgroundPriorityIsTrackedAndRestored() {
+        let rules = ProtectionRules(ownPID: 1, uid: uid, protectedNames: ["ollama"])
+        let t0 = Date()
+        let micros = { (d: Date) in UInt64(d.timeIntervalSince1970 * 1_000_000) }
+        func spawned(_ name: String, ppid: pid_t, at: Date, cpu: Double = 50) -> ProcessSample {
+            nextPID += 1
+            return ProcessSample(key: ProcessKey(pid: nextPID, startTime: micros(at)), ppid: ppid, uid: uid, name: name,
+                                 executable: "/usr/local/bin/\(name)", command: name, cpu: cpu, memory: 0,
+                                 diskRate: 0, threads: 1, isStopped: false, isAccessible: true)
+        }
+        let npm = spawned("npm", ppid: 1, at: t0 - 60, cpu: 200)
+        let before = spawned("node", ppid: npm.pid, at: t0 - 30)
+        var config = ThrottleConfig()
+        config.restorePriorityCalmSeconds = 5
+        let engine = ThrottleEngine(config: config)
+        let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
+
+        XCTAssertEqual(engine.step(report: strained, groups: groups([npm, before], rules: rules), rules: rules, now: t0),
+                       [.deprioritize([npm.key, before.key], name: "npm")])
+
+        // Started after npm moved, so they inherited background priority, even through a shell
+        // (which starts a separate job). The protected one is moved back right away.
+        let zsh = spawned("zsh", ppid: npm.pid, at: t0 + 1, cpu: 0)
+        let later = spawned("vitest", ppid: zsh.pid, at: t0 + 2)
+        let ollama = spawned("ollama", ppid: npm.pid, at: t0 + 2)
+        let all = [npm, before, zsh, later, ollama]
+        XCTAssertEqual(engine.step(report: strained, groups: groups(all, rules: rules), rules: rules, now: t0 + 3),
+                       [.restorePriority([ollama.key], name: "protected processes")])
+        XCTAssertEqual(Set(engine.deprioritized.keys), Set([npm, before, zsh, later].map(\.key)))
+        XCTAssertEqual(engine.step(report: .ok, groups: groups(all, rules: rules), rules: rules, now: t0 + 4), [])
+
+        guard case .restorePriority(let keys, _) = engine.step(report: .ok, groups: groups(all, rules: rules), rules: rules, now: t0 + 10).first
+        else { return XCTFail("expected priorities restored") }
+        XCTAssertEqual(Set(keys), Set([npm, before, zsh, later].map(\.key)))
+        XCTAssertFalse(engine.isThrottling)
+    }
+
+    func testPausedJobsStayTrackedAsDeprioritizedSoTheirPriorityIsRestored() {
+        let rules = ProtectionRules(ownPID: 1, uid: uid)
+        let hog = proc("cargo", ppid: 1, cpu: 800)
+        let gs = groups([hog], rules: rules)
+        var config = ThrottleConfig()
+        config.cpuStrainSecondsBeforePause = 5
+        let engine = ThrottleEngine(config: config)
+        let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
+        let t0 = Date()
+        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules, now: t0), [.deprioritize([hog.key], name: "cargo")])
+        guard case .pause = engine.step(report: strained, groups: gs, rules: rules, now: t0 + 6).first else { return XCTFail("expected pause") }
+        XCTAssertNotNil(engine.deprioritized[hog.key])
     }
 
     func testOffModeReleasesEverything() {
@@ -139,7 +204,7 @@ final class ThrottleTests: XCTestCase {
         let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
         _ = engine.step(report: strained, groups: gs, rules: rules)
         engine.config.mode = .off
-        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules), [.restorePriority(hog.key, name: "cargo")])
+        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules), [.restorePriority([hog.key], name: "cargo")])
         XCTAssertFalse(engine.isThrottling)
     }
 }

@@ -62,7 +62,7 @@ Swap-in is the classic beachball: an app touches memory that was swapped out and
 Pick a mode in the header or the right-click menu:
 
 - **Off**: never touches anything.
-- **Deprioritize**: when strained by CPU, processes above 30% CPU get background priority (`PRIO_DARWIN_BG`: efficiency cores, throttled I/O). Nothing stops, and the change is fully reversible.
+- **Deprioritize**: when strained by CPU, every job using more than 30% CPU moves to background priority (`PRIO_DARWIN_BG`): its threads run only on the efficiency cores and its disk I/O is throttled, leaving the performance cores to the UI. The whole job moves, including idle parents like `make` or `npm`, so the compilers and test workers they start later inherit it too. Nothing stops, and the change is fully reversible: when things calm down, every process that was moved (or inherited it) is restored.
 - **Deprioritize + Pause** (default): additionally pauses (`SIGSTOP`) the heaviest job when:
   - the system is lagging, or
   - CPU strain lasts 20 s after deprioritizing, or
