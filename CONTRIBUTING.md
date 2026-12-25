@@ -13,6 +13,11 @@ make test     # unit + integration tests
 make run      # build and open "build/No Beachballs.app"
 ```
 
+Optionally, run `scripts/setup-local-signing.sh` once. It creates a self-signed code-signing
+identity in its own keychain, and local builds sign with it from then on. Without it, builds are
+ad-hoc signed, so macOS treats every rebuild as a new app and forgets launch-at-login and any
+privacy permissions you granted.
+
 ## Standards
 
 - Keep `Sources/NoBeachballsCore` free of UI code; policy changes there need unit tests.
