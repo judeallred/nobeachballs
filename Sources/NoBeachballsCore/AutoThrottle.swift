@@ -33,6 +33,7 @@ public struct ThrottleConfig: Sendable {
     public var resumeCalmSeconds: TimeInterval = 20
     public var maxResumeCalmSeconds: TimeInterval = 600
     public var resumeSpacing: TimeInterval = 15
+    /// Time without CPU strain before deprioritized jobs get the performance cores back.
     public var restorePriorityCalmSeconds: TimeInterval = 30
     /// After you manually resume something, auto-throttle leaves it alone this long.
     public var manualOverrideGrace: TimeInterval = 300
@@ -61,11 +62,12 @@ public enum ThrottleAction: Sendable, Equatable {
 /// Decides what to throttle. Pure bookkeeping: it returns actions and the caller performs them.
 ///
 /// Escalation, gentlest first:
-///  1. Strained by CPU → busy jobs move to background priority (E-cores, low I/O priority). Nothing stops.
+///  1. CPU contention reaching the UI (scheduling delay, thermal) → busy jobs move to background priority (E-cores, low I/O priority). Nothing stops.
 ///     Every process in the job moves, including idle ones like `make` or `npm`, because processes
 ///     they start later inherit background priority and so never land on the performance cores.
 ///  2. Still strained after a while, or lagging, or memory-bound → pause the heaviest job tree.
-///  3. Once calm → resume paused jobs one at a time (oldest first), then restore priorities.
+///  3. Once calm → resume paused jobs one at a time (oldest first). Restore priorities as soon as
+///     CPU strain has passed, whatever memory is doing.
 public final class ThrottleEngine {
     public var config: ThrottleConfig
     public private(set) var paused: [ThrottledJob] = []
@@ -82,7 +84,8 @@ public final class ThrottleEngine {
 
     private var strainedSince: Date?
     private var calmSince: Date?
-    private var okSince: Date?
+    /// Start of the current stretch without CPU-driven strain.
+    private var cpuCalmSince: Date?
     private var lastPause = Date.distantPast
     private var lastResume = Date.distantPast
     private var pauseCounts: [String: Int] = [:]
@@ -110,7 +113,9 @@ public final class ThrottleEngine {
             strainedSince = nil
             calmSince = calmSince ?? now
         }
-        okSince = report.level == .ok ? (okSince ?? now) : nil
+        // Memory trouble (even a lingering "Choppy") must not keep jobs off the performance cores.
+        let cpuStrained = report.level >= .strained && report.cpuDriven
+        cpuCalmSince = cpuStrained ? nil : (cpuCalmSince ?? now)
 
         let adopted = adoptInheritors(groups: groups, rules: rules)
         switch config.mode {
@@ -155,12 +160,14 @@ public final class ThrottleEngine {
     // MARK: - Tiers
 
     private func tierOne(report: HealthReport, groups: [ProcessGroup], rules: ProtectionRules, now: Date) -> [ThrottleAction] {
-        if let okSince, now.timeIntervalSince(okSince) >= config.restorePriorityCalmSeconds, !deprioritized.isEmpty {
+        if let cpuCalmSince, now.timeIntervalSince(cpuCalmSince) >= config.restorePriorityCalmSeconds, !deprioritized.isEmpty {
             return restoreAllPriorities()
         }
 
-        // Background priority doesn't help when memory is the only problem.
-        guard report.level >= .strained, report.cpuDriven || !report.memoryDriven else { return [] }
+        // Only when CPU contention is reaching the UI. Background priority confines a job to the
+        // efficiency cores, which costs a build most of its speed, so never do it pre-emptively,
+        // and never for memory, which it doesn't help.
+        guard report.level >= .strained, report.cpuDriven else { return [] }
 
         let since = UInt64(max(0, now.timeIntervalSince1970) * 1_000_000)
         var actions: [ThrottleAction] = []

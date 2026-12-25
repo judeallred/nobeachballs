@@ -71,9 +71,8 @@ public struct HealthReport: Sendable, Equatable {
 }
 
 public struct HealthThresholds: Sendable {
-    public var cpuElevated = 0.75
-    public var cpuStrained = 0.92
-    public var loadPerCoreStrained = 1.5
+    public var cpuBusy = 0.75
+    public var loadPerCoreBusy = 1.5
     public var memAvailableElevated = 25
     public var memAvailableStrained = 10
     public var swapOutStrained: Double = 8 * 1024 * 1024
@@ -171,12 +170,13 @@ public final class HealthEvaluator {
             raise(.strained, "paging memory back in (\(swapInMB))", memory: true)
         }
 
-        if i.cpuTotal >= t.cpuStrained {
-            raise(.strained, String(format: "CPU %.0f%%", i.cpuTotal * 100), cpu: true)
-        } else if i.loadPerCore >= t.loadPerCoreStrained {
-            raise(.strained, String(format: "run queue %.1f× cores", i.loadPerCore), cpu: true)
-        } else if i.cpuTotal >= t.cpuElevated {
+        // A busy CPU on its own is a machine doing its job, not a problem: user-interactive
+        // threads still preempt everything else. Only the scheduling delay above shows that
+        // CPU contention is actually reaching the UI, so saturation is informational.
+        if i.cpuTotal >= t.cpuBusy {
             raise(.elevated, String(format: "CPU %.0f%%", i.cpuTotal * 100), cpu: true)
+        } else if i.loadPerCore >= t.loadPerCoreBusy {
+            raise(.elevated, String(format: "run queue %.1f× cores", i.loadPerCore), cpu: true)
         }
 
         if i.thermalState >= 3 {

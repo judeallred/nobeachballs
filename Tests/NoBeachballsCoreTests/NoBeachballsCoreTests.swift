@@ -25,8 +25,14 @@ final class HealthTests: XCTestCase {
 
     func testSingleSpikeDoesNotStrain() {
         let e = HealthEvaluator()
-        XCTAssertEqual(e.evaluate(HealthInputs(cpuTotal: 0.97)).level, .elevated)
-        XCTAssertEqual(e.evaluate(HealthInputs(cpuTotal: 0.97)).level, .strained)
+        XCTAssertEqual(e.evaluate(HealthInputs(latencyMs: 60)).level, .elevated)
+        XCTAssertEqual(e.evaluate(HealthInputs(latencyMs: 60)).level, .strained)
+    }
+
+    func testSaturatedCPUWithAResponsiveUIIsOnlyBusy() {
+        let r = HealthEvaluator.classify(HealthInputs(cpuTotal: 1.0, loadPerCore: 3, latencyMs: 2), HealthThresholds())
+        XCTAssertEqual(r.level, .elevated)
+        XCTAssertTrue(r.cpuDriven)
     }
 
     func testRecoveryNeedsSeveralCalmSamples() {
@@ -194,6 +200,29 @@ final class ThrottleTests: XCTestCase {
         XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules, now: t0), [.deprioritize([hog.key], name: "cargo")])
         guard case .pause = engine.step(report: strained, groups: gs, rules: rules, now: t0 + 6).first else { return XCTFail("expected pause") }
         XCTAssertNotNil(engine.deprioritized[hog.key])
+    }
+
+    func testPrioritiesAreRestoredOnceCPUStrainPassesEvenIfMemoryIsTight() {
+        let rules = ProtectionRules(ownPID: 1, uid: uid)
+        let hog = proc("cargo", ppid: 1, cpu: 800)
+        let gs = groups([hog], rules: rules)
+        var config = ThrottleConfig(mode: .deprioritize)
+        config.restorePriorityCalmSeconds = 5
+        let engine = ThrottleEngine(config: config)
+        let strained = HealthReport(level: .strained, reasons: [], memoryDriven: false, cpuDriven: true)
+        let tight = HealthReport(level: .elevated, reasons: ["memory getting tight"], memoryDriven: true, cpuDriven: true)
+        let t0 = Date()
+        XCTAssertEqual(engine.step(report: strained, groups: gs, rules: rules, now: t0), [.deprioritize([hog.key], name: "cargo")])
+        XCTAssertEqual(engine.step(report: tight, groups: gs, rules: rules, now: t0 + 1), [])
+        XCTAssertEqual(engine.step(report: tight, groups: gs, rules: rules, now: t0 + 7), [.restorePriority([hog.key], name: "cargo")])
+    }
+
+    func testMemoryStrainNeverMovesJobsToEfficiencyCores() {
+        let rules = ProtectionRules(ownPID: 1, uid: uid)
+        let hog = proc("cargo", ppid: 1, cpu: 800)
+        let engine = ThrottleEngine(config: ThrottleConfig(mode: .deprioritize))
+        let strained = HealthReport(level: .strained, reasons: [], memoryDriven: true, cpuDriven: false)
+        XCTAssertEqual(engine.step(report: strained, groups: groups([hog], rules: rules), rules: rules), [])
     }
 
     func testOffModeReleasesEverything() {

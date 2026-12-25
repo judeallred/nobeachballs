@@ -52,8 +52,9 @@ Several signals are combined, with hysteresis: health rises quickly and falls on
 | Paging memory back in (swap-in) | ≥ 24 MB/s | ≥ 96 MB/s |
 | Swapping out | ≥ 8 MB/s with pressure warning | ≥ 48 MB/s |
 | Memory available (`kern.memorystatus_level`) | ≤ 10% | pressure critical |
-| CPU | ≥ 92% sustained, or load ≥ 1.5× cores | |
 | Thermal state | serious | critical |
+
+A busy CPU on its own (even 100%, or a long run queue) only shows as **Choppy**: user-interactive threads still preempt everything else, so a build using every core is left alone at full speed. CPU contention only counts as strain once it reaches the UI, which is what the scheduling delay measures.
 
 Swap-in is the classic beachball: an app touches memory that was swapped out and stalls while it is read back.
 
@@ -62,7 +63,7 @@ Swap-in is the classic beachball: an app touches memory that was swapped out and
 Pick a mode in the header or the right-click menu:
 
 - **Off**: never touches anything.
-- **Deprioritize**: when strained by CPU, every job using more than 30% CPU moves to background priority (`PRIO_DARWIN_BG`): its threads run only on the efficiency cores and its disk I/O is throttled, leaving the performance cores to the UI. The whole job moves, including idle parents like `make` or `npm`, so the compilers and test workers they start later inherit it too. Nothing stops, and the change is fully reversible: when things calm down, every process that was moved (or inherited it) is restored.
+- **Deprioritize**: when CPU contention is delaying the UI (scheduling delay or thermal throttling), every job using more than 30% CPU moves to background priority (`PRIO_DARWIN_BG`): its threads run only on the efficiency cores and its disk I/O is throttled, leaving the performance cores to the UI. The whole job moves, including idle parents like `make` or `npm`, so the compilers and test workers they start later inherit it too. Nothing stops, and the change is fully reversible: when things calm down, every process that was moved (or inherited it) is restored.
 - **Deprioritize + Pause** (default): additionally pauses (`SIGSTOP`) the heaviest job when:
   - the system is lagging, or
   - CPU strain lasts 20 s after deprioritizing, or
@@ -74,7 +75,7 @@ Recovery:
 
 - Once things are calm for 20 s, paused jobs resume one at a time, oldest first.
 - A job that keeps getting re-paused waits twice as long each time (up to 10 min). This is effectively a queue.
-- Priorities are restored after 30 s of OK.
+- Priorities are restored after 30 s without CPU strain, even if memory is still tight.
 - If you resume something by hand, auto-throttle leaves it alone for 5 minutes.
 
 What is never touched automatically:
